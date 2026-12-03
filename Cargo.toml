@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-anyhow = "1"
 colorgrad = { version = "0.9.0", default-features = false }
+confy = "2"
 cpal = "0.18"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 realfft = "3.5.1"
 ringbuf = "0.6.0"
+serde = { version = "1.0.229", features = ["derive"] }
+snafu = "0.9.2"
 
 [lints.rust]
 unreachable_pub = "deny"
@@ -20,3 +22,10 @@ arbitrary_source_item_ordering = "deny"
 pedantic = { level = "deny", priority = -1 }
 too_many_lines = "allow"
 wildcard_imports = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

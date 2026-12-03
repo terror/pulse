@@ -1,36 +1,26 @@
 use super::*;
 
-static GRADIENT: LazyLock<LinearGradient> = LazyLock::new(|| {
-  GradientBuilder::new()
-    .html_colors(&[
-      "#7b3fe4", "#3d6cf2", "#1fb5e8", "#2ee6b0", "#c8e65a", "#ffb347",
-      "#ff6f91",
-    ])
-    .mode(BlendMode::Oklab)
-    .build::<LinearGradient>()
-    .unwrap()
-});
-
-#[derive(Default)]
 pub(crate) struct Spectrum {
+  attack: f64,
+  bar_gap: u16,
+  bar_width: u16,
   bars: Vec<f64>,
+  decay: f64,
+  gradient: LinearGradient,
 }
 
 impl Spectrum {
-  const ATTACK: f64 = 0.6;
-  const BAR_GAP: u16 = 1;
-  const BAR_WIDTH: u16 = 2;
-  const DECAY: f64 = 0.12;
   const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-  pub(crate) fn bar_count(width: u16) -> u16 {
-    width.saturating_add(Self::BAR_GAP) / (Self::BAR_WIDTH + Self::BAR_GAP)
+  pub(crate) fn bar_count(&self, width: u16) -> u16 {
+    width.saturating_add(self.bar_gap)
+      / self.bar_width.saturating_add(self.bar_gap)
   }
 
-  fn color(index: u16, count: u16, row: u16, height: u16) -> Color {
-    let color = GRADIENT.at(f32::from(index) / f32::from(count));
+  fn color(&self, index: u16, count: u16, row: u16, height: u16) -> Color {
+    let color = self.gradient.at(f32::from(index) / f32::from(count));
 
-    let brightness = 0.35 + 0.65 * f32::from(row + 1) / f32::from(height);
+    let brightness = 0.5 + 0.5 * f32::from(row + 1) / f32::from(height);
 
     let [r, g, b, _] = colorgrad::Color::new(
       color.r * brightness,
@@ -62,15 +52,26 @@ impl Spectrum {
     }
   }
 
+  pub(crate) fn new(config: &Config) -> Result<Self> {
+    Ok(Self {
+      attack: config.attack,
+      bar_gap: config.bar_gap,
+      bar_width: config.bar_width.get(),
+      bars: default(),
+      decay: config.decay,
+      gradient: GradientBuilder::new()
+        .html_colors(&config.colors)
+        .mode(BlendMode::Oklab)
+        .build::<LinearGradient>()
+        .context(error::Colors)?,
+    })
+  }
+
   pub(crate) fn update(&mut self, levels: &[f64]) {
     self.bars.resize(levels.len(), 0.0);
 
     for (bar, level) in self.bars.iter_mut().zip(levels) {
-      let rate = if level > bar {
-        Self::ATTACK
-      } else {
-        Self::DECAY
-      };
+      let rate = if level > bar { self.attack } else { self.decay };
 
       *bar += (level - *bar) * rate;
     }
@@ -79,19 +80,19 @@ impl Spectrum {
 
 impl Widget for &Spectrum {
   fn render(self, area: Rect, buf: &mut Buffer) {
-    let count = Spectrum::bar_count(area.width);
+    let count = self.bar_count(area.width);
 
     if count == 0 || area.height == 0 {
       return;
     }
 
-    let span = area.width.saturating_add(Spectrum::BAR_GAP);
+    let span = area.width.saturating_add(self.bar_gap);
 
     let bottom = area.bottom() - 1;
 
     for (&bar, index) in self.bars.iter().zip(0..count) {
       let columns = area.x + Spectrum::column(index, count, span)
-        ..area.x + Spectrum::column(index + 1, count, span) - Spectrum::BAR_GAP;
+        ..area.x + Spectrum::column(index + 1, count, span) - self.bar_gap;
 
       let eighths = round(
         bar * f64::from(area.height) * 8.0,
@@ -106,7 +107,7 @@ impl Widget for &Spectrum {
           columns.clone(),
           bottom - row,
           '█',
-          Spectrum::color(index, count, row, area.height),
+          self.color(index, count, row, area.height),
         );
       }
 
@@ -116,7 +117,7 @@ impl Widget for &Spectrum {
           columns.clone(),
           bottom - full,
           Spectrum::EIGHTHS[usize::from(partial - 1)],
-          Spectrum::color(index, count, full, area.height),
+          self.color(index, count, full, area.height),
         );
       }
     }
@@ -131,7 +132,10 @@ mod tests {
   fn bar_count() {
     #[track_caller]
     fn case(width: u16, expected: u16) {
-      assert_eq!(Spectrum::bar_count(width), expected);
+      assert_eq!(
+        Spectrum::new(&Config::default()).unwrap().bar_count(width),
+        expected
+      );
     }
 
     case(0, 0);
@@ -143,9 +147,9 @@ mod tests {
 
   #[test]
   fn render() {
-    let spectrum = Spectrum {
-      bars: vec![1.0, 0.25],
-    };
+    let mut spectrum = Spectrum::new(&Config::default()).unwrap();
+
+    spectrum.bars = vec![1.0, 0.25];
 
     let area = Rect::new(0, 0, 5, 2);
 
@@ -167,7 +171,9 @@ mod tests {
   fn update() {
     #[track_caller]
     fn case(start: f64, level: f64, expected: f64) {
-      let mut spectrum = Spectrum { bars: vec![start] };
+      let mut spectrum = Spectrum::new(&Config::default()).unwrap();
+
+      spectrum.bars = vec![start];
 
       spectrum.update(&[level]);
 

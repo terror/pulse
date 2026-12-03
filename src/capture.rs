@@ -16,6 +16,8 @@ impl Capture {
     T: SizedSample,
     f32: FromSample<T>,
   {
+    let name = device.to_string();
+
     let channels = usize::from(config.channels);
     let scale = f32::from(config.channels);
 
@@ -23,24 +25,26 @@ impl Capture {
 
     let (sender, errors) = mpsc::channel();
 
-    let stream = device.build_input_stream(
-      config,
-      move |data: &[T], _: &_| {
-        producer.push_iter(data.chunks_exact(channels).map(|frame| {
-          frame
-            .iter()
-            .map(|sample| sample.to_sample::<f32>())
-            .sum::<f32>()
-            / scale
-        }));
-      },
-      move |error| {
-        if error.kind() != ErrorKind::Xrun {
-          sender.send(error).ok();
-        }
-      },
-      None,
-    )?;
+    let stream = device
+      .build_input_stream(
+        config,
+        move |data: &[T], _: &_| {
+          producer.push_iter(data.chunks_exact(channels).map(|frame| {
+            frame
+              .iter()
+              .map(|sample| sample.to_sample::<f32>())
+              .sum::<f32>()
+              / scale
+          }));
+        },
+        move |error| {
+          if error.kind() != ErrorKind::Xrun {
+            sender.send(error).ok();
+          }
+        },
+        None,
+      )
+      .context(error::BuildStream { device: name })?;
 
     Ok(Self {
       device,
@@ -72,11 +76,14 @@ impl Capture {
   pub(crate) fn start() -> Result<Self> {
     let device = cpal::default_host()
       .default_output_device()
-      .context("no default output device found")?;
+      .context(error::DefaultOutputDevice)?;
 
-    let supported = device
-      .default_output_config()
-      .with_context(|| format!("failed to get output config for `{device}`"))?;
+    let supported =
+      device
+        .default_output_config()
+        .context(error::OutputConfig {
+          device: device.to_string(),
+        })?;
 
     let config = supported.config();
 
@@ -91,10 +98,10 @@ impl Capture {
       SampleFormat::U16 => Self::build::<u16>(device, config),
       SampleFormat::U24 => Self::build::<U24>(device, config),
       SampleFormat::U32 => Self::build::<u32>(device, config),
-      format => bail!("unsupported sample format `{format}`"),
+      format => error::UnsupportedSampleFormat { format }.fail(),
     }?;
 
-    capture.stream.play()?;
+    capture.stream.play().context(error::PlayStream)?;
 
     Ok(capture)
   }

@@ -3,6 +3,7 @@ use super::*;
 pub(crate) struct App {
   analyzer: Analyzer,
   capture: Capture,
+  config: Config,
   device_checked: Instant,
   spectrum: Spectrum,
 }
@@ -27,22 +28,25 @@ impl App {
     }
   }
 
-  pub(crate) fn new(capture: Capture) -> Self {
-    Self {
-      analyzer: Analyzer::new(capture.sample_rate()),
+  pub(crate) fn new(capture: Capture, config: Config) -> Result<Self> {
+    Ok(Self {
+      analyzer: Analyzer::new(capture.sample_rate(), config.clone()),
       capture,
       device_checked: Instant::now(),
-      spectrum: Spectrum::default(),
-    }
+      spectrum: Spectrum::new(&config)?,
+      config,
+    })
   }
 
   fn quit_requested(deadline: Instant) -> Result<bool> {
     loop {
-      if !event::poll(deadline.saturating_duration_since(Instant::now()))? {
+      if !event::poll(deadline.saturating_duration_since(Instant::now()))
+        .context(error::Terminal)?
+      {
         return Ok(false);
       }
 
-      if Self::is_quit(&event::read()?) {
+      if Self::is_quit(&event::read().context(error::Terminal)?) {
         return Ok(true);
       }
     }
@@ -57,22 +61,26 @@ impl App {
 
         if self.capture.is_stale() {
           self.capture = Capture::start()?;
-          self.analyzer = Analyzer::new(self.capture.sample_rate());
+          self.analyzer =
+            Analyzer::new(self.capture.sample_rate(), self.config.clone());
         }
       }
 
       if let Some(error) = self.capture.error() {
-        return Err(error).context("audio stream failed");
+        return Err(error).context(error::Stream);
       }
 
       self.analyzer.push(self.capture.samples());
 
-      let count = Spectrum::bar_count(terminal.size()?.width);
+      let count = self
+        .spectrum
+        .bar_count(terminal.size().context(error::Terminal)?.width);
 
       self.spectrum.update(&self.analyzer.levels(count)?);
 
       terminal
-        .draw(|frame| frame.render_widget(&self.spectrum, frame.area()))?;
+        .draw(|frame| frame.render_widget(&self.spectrum, frame.area()))
+        .context(error::Terminal)?;
 
       if Self::quit_requested(deadline)? {
         return Ok(());

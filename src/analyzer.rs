@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) struct Analyzer {
   bands: Vec<Band>,
+  config: Config,
   fft: Arc<dyn RealToComplex<f32>>,
   input: Vec<f32>,
   output: Vec<Complex<f32>>,
@@ -17,18 +18,20 @@ impl Analyzer {
   const ATTACK: f64 = 0.05;
   const FFT_SIZE: u16 = 4096;
   const FLOOR: f64 = -70.0;
-  const HEADROOM: f64 = 18.0;
-  const MAX_FREQUENCY: f64 = 16_000.0;
-  const MIN_FREQUENCY: f64 = 30.0;
-  const RANGE: f64 = 55.0;
   const RELEASE: f64 = 0.01;
 
   fn layout(&self, count: u16) -> Vec<Band> {
     let bin_width = self.sample_rate / f64::from(Self::FFT_SIZE);
 
+    let Config {
+      max_frequency,
+      min_frequency,
+      ..
+    } = self.config;
+
     let edge = |band: u16| {
-      Self::MIN_FREQUENCY
-        * (Self::MAX_FREQUENCY / Self::MIN_FREQUENCY)
+      min_frequency
+        * (max_frequency / min_frequency)
           .powf(f64::from(band) / f64::from(count))
     };
 
@@ -52,11 +55,14 @@ impl Analyzer {
       *input = sample * window;
     }
 
-    self.fft.process_with_scratch(
-      &mut self.input,
-      &mut self.output,
-      &mut self.scratch,
-    )?;
+    self
+      .fft
+      .process_with_scratch(
+        &mut self.input,
+        &mut self.output,
+        &mut self.scratch,
+      )
+      .context(error::Fft)?;
 
     let decibels = self
       .bands
@@ -80,19 +86,21 @@ impl Analyzer {
 
     self.reference += (average - self.reference) * rate;
 
-    let top = self.reference + Self::HEADROOM;
+    let Config {
+      headroom, range, ..
+    } = self.config;
+
+    let top = self.reference + headroom;
 
     Ok(
       decibels
         .into_iter()
-        .map(|decibels| {
-          ((decibels - top + Self::RANGE) / Self::RANGE).clamp(0.0, 1.0)
-        })
+        .map(|decibels| ((decibels - top + range) / range).clamp(0.0, 1.0))
         .collect(),
     )
   }
 
-  pub(crate) fn new(sample_rate: u32) -> Self {
+  pub(crate) fn new(sample_rate: u32, config: Config) -> Self {
     let fft = RealFftPlanner::<f32>::new()
       .plan_fft_forward(usize::from(Self::FFT_SIZE));
 
@@ -107,7 +115,8 @@ impl Analyzer {
     let window_sum = window.iter().copied().map(f64::from).sum::<f64>();
 
     Self {
-      bands: Vec::new(),
+      bands: default(),
+      config,
       input: fft.make_input_vec(),
       output: fft.make_output_vec(),
       reference: Self::FLOOR,
@@ -138,12 +147,15 @@ mod tests {
 
   #[test]
   fn silence() {
-    assert_eq!(Analyzer::new(48_000).levels(4).unwrap(), [0.0; 4]);
+    assert_eq!(
+      Analyzer::new(48_000, Config::default()).levels(4).unwrap(),
+      [0.0; 4]
+    );
   }
 
   #[test]
   fn sine() {
-    let mut analyzer = Analyzer::new(48_000);
+    let mut analyzer = Analyzer::new(48_000, Config::default());
 
     analyzer.push(
       (0..Analyzer::FFT_SIZE)
