@@ -1,8 +1,10 @@
 use {
   analyzer::Analyzer,
   app::App,
+  arguments::Arguments,
   band::Band,
   capture::Capture,
+  clap::Parser,
   colorgrad::{
     BlendMode, Gradient, GradientBuilder, GradientBuilderError, LinearGradient,
   },
@@ -36,6 +38,7 @@ use {
     io,
     num::NonZeroU16,
     ops::Range,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
       mpsc::{self, Receiver},
@@ -47,6 +50,7 @@ use {
 
 mod analyzer;
 mod app;
+mod arguments;
 mod band;
 mod capture;
 mod config;
@@ -56,7 +60,7 @@ mod spectrum;
 type Result<T = (), E = Error> = std::result::Result<T, E>;
 
 fn main() -> ExitCode {
-  if let Err(err) = run() {
+  if let Err(err) = Arguments::parse().run() {
     eprintln!("error: {err}");
 
     let causes = err.iter_chain().skip(1).collect::<Vec<_>>();
@@ -84,12 +88,6 @@ fn main() -> ExitCode {
 
 fn default<T: Default>() -> T {
   T::default()
-}
-
-fn run() -> Result {
-  let config = Config::load()?;
-  let app = App::new(Capture::start()?, config)?;
-  ratatui::run(|terminal| app.run(terminal))
 }
 
 fn round(value: f64, max: u16) -> u16 {

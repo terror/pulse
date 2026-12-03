@@ -37,10 +37,13 @@ impl Default for Config {
 }
 
 impl Config {
-  pub(crate) fn load() -> Result<Self> {
-    confy::load("pulse", Some("config"))
-      .map_err(Box::new)
-      .context(error::ConfigLoad)
+  pub(crate) fn load(path: Option<&Path>) -> Result<Self> {
+    match path {
+      Some(path) => confy::load_path(path),
+      None => confy::load("pulse", Some("config")),
+    }
+    .map_err(Box::new)
+    .context(error::ConfigLoad)
   }
 }
 
