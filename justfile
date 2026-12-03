@@ -38,6 +38,10 @@ fmt-check:
 forbid:
   ./bin/forbid
 
+[group: 'release']
+publish:
+  ./bin/publish
+
 [group: 'dev']
 run *args:
   cargo run {{ args }}
@@ -45,6 +49,18 @@ run *args:
 [group: 'test']
 test:
   cargo test
+
+[group: 'test']
+test-release-workflow:
+  -git tag -d test-release
+  -git push origin :test-release
+  git tag test-release
+  git push origin test-release
+
+[group: 'release']
+update-changelog:
+  echo >> CHANGELOG.md
+  git log --pretty='format:- %s' >> CHANGELOG.md
 
 [group: 'dev']
 watch +COMMAND='test':
