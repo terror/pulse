@@ -1,26 +1,51 @@
 use super::*;
 
-struct Band {
-  bins: RangeInclusive<usize>,
-  gain: f32,
-}
-
 pub(crate) struct Analyzer {
   bands: Vec<Band>,
   fft: Arc<dyn RealToComplex<f32>>,
   input: Vec<f32>,
   output: Vec<Complex<f32>>,
+  reference: f64,
+  sample_rate: f64,
   samples: VecDeque<f32>,
+  scale: f64,
   scratch: Vec<Complex<f32>>,
   window: Vec<f32>,
 }
 
 impl Analyzer {
-  const FFT_SIZE: u16 = 2048;
+  const ATTACK: f64 = 0.05;
+  const FFT_SIZE: u16 = 4096;
+  const FLOOR: f64 = -70.0;
+  const HEADROOM: f64 = 18.0;
   const MAX_FREQUENCY: f64 = 16_000.0;
-  const MIN_FREQUENCY: f64 = 20.0;
+  const MIN_FREQUENCY: f64 = 30.0;
+  const RANGE: f64 = 55.0;
+  const RELEASE: f64 = 0.01;
 
-  pub(crate) fn bands(&mut self) -> Result<Vec<f32>> {
+  fn layout(&self, count: u16) -> Vec<Band> {
+    let bin_width = self.sample_rate / f64::from(Self::FFT_SIZE);
+
+    let edge = |band: u16| {
+      Self::MIN_FREQUENCY
+        * (Self::MAX_FREQUENCY / Self::MIN_FREQUENCY)
+          .powf(f64::from(band) / f64::from(count))
+    };
+
+    (0..count)
+      .map(|band| {
+        let (low, high) = (edge(band), edge(band + 1));
+
+        Band::new(low..high, bin_width, Self::FFT_SIZE / 2)
+      })
+      .collect()
+  }
+
+  pub(crate) fn levels(&mut self, count: u16) -> Result<Vec<f64>> {
+    if self.bands.len() != usize::from(count) {
+      self.bands = self.layout(count);
+    }
+
     for ((input, sample), window) in
       self.input.iter_mut().zip(&self.samples).zip(&self.window)
     {
@@ -33,18 +58,35 @@ impl Analyzer {
       &mut self.scratch,
     )?;
 
-    Ok(
-      self
-        .bands
-        .iter()
-        .map(|band| {
-          let (sum, count) = self.output[band.bins.clone()]
-            .iter()
-            .fold((0.0, 0.0), |(sum, count), bin| {
-              (sum + bin.norm(), count + 1.0)
-            });
+    let decibels = self
+      .bands
+      .iter()
+      .map(|band| {
+        10.0 * (band.power(&self.output) * self.scale).max(1e-12).log10()
+      })
+      .collect::<Vec<f64>>();
 
-          (sum / count * band.gain).ln_1p()
+    let average = decibels
+      .iter()
+      .map(|decibels| decibels.max(Self::FLOOR))
+      .sum::<f64>()
+      / f64::from(count);
+
+    let rate = if average > self.reference {
+      Self::ATTACK
+    } else {
+      Self::RELEASE
+    };
+
+    self.reference += (average - self.reference) * rate;
+
+    let top = self.reference + Self::HEADROOM;
+
+    Ok(
+      decibels
+        .into_iter()
+        .map(|decibels| {
+          ((decibels - top + Self::RANGE) / Self::RANGE).clamp(0.0, 1.0)
         })
         .collect(),
     )
@@ -54,38 +96,24 @@ impl Analyzer {
     let fft = RealFftPlanner::<f32>::new()
       .plan_fft_forward(usize::from(Self::FFT_SIZE));
 
-    let bin_width = f64::from(sample_rate) / f64::from(Self::FFT_SIZE);
-
-    let bin = |frequency: f64| {
-      usize::from(round(frequency / bin_width, Self::FFT_SIZE / 2).max(1))
-    };
-
-    let frequency = |band: u16| {
-      Self::MIN_FREQUENCY
-        * (Self::MAX_FREQUENCY / Self::MIN_FREQUENCY)
-          .powf(f64::from(band) / f64::from(BAR_COUNT))
-    };
-
-    let bands = (0..BAR_COUNT)
-      .map(|band| Band {
-        bins: bin(frequency(band))..=bin(frequency(band + 1)),
-        gain: (1.0 + f32::from(band) / f32::from(BAR_COUNT) * 4.0) * 25.0,
-      })
-      .collect();
-
     let window = (0..Self::FFT_SIZE)
       .map(|i| {
         0.5
           * (1.0
             - (2.0 * PI * f32::from(i) / f32::from(Self::FFT_SIZE - 1)).cos())
       })
-      .collect();
+      .collect::<Vec<f32>>();
+
+    let window_sum = window.iter().copied().map(f64::from).sum::<f64>();
 
     Self {
-      bands,
+      bands: Vec::new(),
       input: fft.make_input_vec(),
       output: fft.make_output_vec(),
+      reference: Self::FLOOR,
+      sample_rate: f64::from(sample_rate),
       samples: VecDeque::from(vec![0.0; usize::from(Self::FFT_SIZE)]),
+      scale: (2.0 / window_sum).powi(2),
       scratch: fft.make_scratch_vec(),
       window,
       fft,
@@ -110,23 +138,20 @@ mod tests {
 
   #[test]
   fn silence() {
-    assert_eq!(
-      Analyzer::new(44_100).bands().unwrap(),
-      vec![0.0; usize::from(BAR_COUNT)],
-    );
+    assert_eq!(Analyzer::new(48_000).levels(4).unwrap(), [0.0; 4]);
   }
 
   #[test]
   fn sine() {
-    let mut analyzer = Analyzer::new(44_100);
+    let mut analyzer = Analyzer::new(48_000);
 
     analyzer.push(
       (0..Analyzer::FFT_SIZE)
-        .map(|i| (2.0 * PI * 1000.0 * f32::from(i) / 44_100.0).sin()),
+        .map(|i| (2.0 * PI * 1000.0 * f32::from(i) / 48_000.0).sin()),
     );
 
     let loudest = analyzer
-      .bands()
+      .levels(32)
       .unwrap()
       .iter()
       .enumerate()

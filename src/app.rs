@@ -3,11 +3,13 @@ use super::*;
 pub(crate) struct App {
   analyzer: Analyzer,
   capture: Capture,
+  device_checked: Instant,
   spectrum: Spectrum,
 }
 
 impl App {
-  const FRAME_INTERVAL: Duration = Duration::from_millis(10);
+  const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+  const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
   fn is_quit(event: &Event) -> bool {
     let Event::Key(key) = event else {
@@ -29,31 +31,34 @@ impl App {
     Self {
       analyzer: Analyzer::new(capture.sample_rate()),
       capture,
-      spectrum: Spectrum::new(),
+      device_checked: Instant::now(),
+      spectrum: Spectrum::default(),
     }
   }
 
   fn quit_requested(deadline: Instant) -> Result<bool> {
-    while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-      if !event::poll(timeout)? {
-        break;
+    loop {
+      if !event::poll(deadline.saturating_duration_since(Instant::now()))? {
+        return Ok(false);
       }
 
       if Self::is_quit(&event::read()?) {
         return Ok(true);
       }
     }
-
-    Ok(false)
   }
 
   pub(crate) fn run(mut self, terminal: &mut DefaultTerminal) -> Result {
     loop {
       let deadline = Instant::now() + Self::FRAME_INTERVAL;
 
-      if self.capture.is_stale() {
-        self.capture = Capture::start()?;
-        self.analyzer = Analyzer::new(self.capture.sample_rate());
+      if self.device_checked.elapsed() >= Self::DEVICE_CHECK_INTERVAL {
+        self.device_checked = Instant::now();
+
+        if self.capture.is_stale() {
+          self.capture = Capture::start()?;
+          self.analyzer = Analyzer::new(self.capture.sample_rate());
+        }
       }
 
       if let Some(error) = self.capture.error() {
@@ -62,7 +67,9 @@ impl App {
 
       self.analyzer.push(self.capture.samples());
 
-      self.spectrum.update(&self.analyzer.bands()?);
+      let count = Spectrum::bar_count(terminal.size()?.width);
+
+      self.spectrum.update(&self.analyzer.levels(count)?);
 
       terminal
         .draw(|frame| frame.render_widget(&self.spectrum, frame.area()))?;

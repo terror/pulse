@@ -2,8 +2,9 @@ use {
   analyzer::Analyzer,
   anyhow::{bail, Context},
   app::App,
+  band::Band,
   capture::Capture,
-  colorgrad::{Gradient, GradientBuilder, LinearGradient},
+  colorgrad::{BlendMode, Gradient, GradientBuilder, LinearGradient},
   cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream,
@@ -26,7 +27,7 @@ use {
   std::{
     collections::VecDeque,
     f32::consts::PI,
-    ops::RangeInclusive,
+    ops::Range,
     sync::{
       mpsc::{self, Receiver},
       Arc, LazyLock,
@@ -37,10 +38,9 @@ use {
 
 mod analyzer;
 mod app;
+mod band;
 mod capture;
 mod spectrum;
-
-const BAR_COUNT: u16 = 32;
 
 type Result<T = (), E = anyhow::Error> = std::result::Result<T, E>;
 
