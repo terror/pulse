@@ -6,7 +6,7 @@ use {
   colorgrad::{Gradient, GradientBuilder, LinearGradient},
   cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
-    Device, ErrorKind, FromSample, Host, SampleFormat, SizedSample, Stream,
+    Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream,
     StreamConfig, I24, U24,
   },
   ratatui::{

@@ -51,6 +51,11 @@ impl App {
     loop {
       let deadline = Instant::now() + Self::FRAME_INTERVAL;
 
+      if self.capture.is_stale() {
+        self.capture = Capture::start()?;
+        self.analyzer = Analyzer::new(self.capture.sample_rate());
+      }
+
       if let Some(error) = self.capture.error() {
         return Err(error).context("audio stream failed");
       }

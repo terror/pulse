@@ -1,6 +1,7 @@
 use super::*;
 
 pub(crate) struct Capture {
+  device: Device,
   errors: Receiver<cpal::Error>,
   sample_rate: u32,
   samples: HeapCons<f32>,
@@ -9,9 +10,8 @@ pub(crate) struct Capture {
 
 impl Capture {
   const BUFFER_SIZE: usize = 1 << 16;
-  const PREFERRED_DEVICE: &str = "BlackHole";
 
-  fn build<T>(device: &Device, config: StreamConfig) -> Result<Self>
+  fn build<T>(device: Device, config: StreamConfig) -> Result<Self>
   where
     T: SizedSample,
     f32: FromSample<T>,
@@ -43,6 +43,7 @@ impl Capture {
     )?;
 
     Ok(Self {
+      device,
       errors,
       sample_rate: config.sample_rate,
       samples,
@@ -50,21 +51,14 @@ impl Capture {
     })
   }
 
-  fn device(host: &Host) -> Result<Device> {
-    let preferred = host
-      .input_devices()?
-      .find(|device| device.to_string().contains(Self::PREFERRED_DEVICE));
-
-    match preferred {
-      Some(device) => Ok(device),
-      None => host
-        .default_input_device()
-        .context("no default input device found"),
-    }
-  }
-
   pub(crate) fn error(&self) -> Option<cpal::Error> {
     self.errors.try_recv().ok()
+  }
+
+  pub(crate) fn is_stale(&self) -> bool {
+    cpal::default_host()
+      .default_output_device()
+      .is_some_and(|device| device != self.device)
   }
 
   pub(crate) fn sample_rate(&self) -> u32 {
@@ -76,25 +70,27 @@ impl Capture {
   }
 
   pub(crate) fn start() -> Result<Self> {
-    let device = Self::device(&cpal::default_host())?;
+    let device = cpal::default_host()
+      .default_output_device()
+      .context("no default output device found")?;
 
     let supported = device
-      .default_input_config()
-      .with_context(|| format!("failed to get input config for `{device}`"))?;
+      .default_output_config()
+      .with_context(|| format!("failed to get output config for `{device}`"))?;
 
     let config = supported.config();
 
     let capture = match supported.sample_format() {
-      SampleFormat::F32 => Self::build::<f32>(&device, config),
-      SampleFormat::F64 => Self::build::<f64>(&device, config),
-      SampleFormat::I8 => Self::build::<i8>(&device, config),
-      SampleFormat::I16 => Self::build::<i16>(&device, config),
-      SampleFormat::I24 => Self::build::<I24>(&device, config),
-      SampleFormat::I32 => Self::build::<i32>(&device, config),
-      SampleFormat::U8 => Self::build::<u8>(&device, config),
-      SampleFormat::U16 => Self::build::<u16>(&device, config),
-      SampleFormat::U24 => Self::build::<U24>(&device, config),
-      SampleFormat::U32 => Self::build::<u32>(&device, config),
+      SampleFormat::F32 => Self::build::<f32>(device, config),
+      SampleFormat::F64 => Self::build::<f64>(device, config),
+      SampleFormat::I8 => Self::build::<i8>(device, config),
+      SampleFormat::I16 => Self::build::<i16>(device, config),
+      SampleFormat::I24 => Self::build::<I24>(device, config),
+      SampleFormat::I32 => Self::build::<i32>(device, config),
+      SampleFormat::U8 => Self::build::<u8>(device, config),
+      SampleFormat::U16 => Self::build::<u16>(device, config),
+      SampleFormat::U24 => Self::build::<U24>(device, config),
+      SampleFormat::U32 => Self::build::<u32>(device, config),
       format => bail!("unsupported sample format `{format}`"),
     }?;
 
