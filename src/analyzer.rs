@@ -1,7 +1,12 @@
 use super::*;
 
+struct Band {
+  bins: RangeInclusive<usize>,
+  gain: f32,
+}
+
 pub(crate) struct Analyzer {
-  bin_width: f32,
+  bands: Vec<Band>,
   fft: Arc<dyn RealToComplex<f32>>,
   input: Vec<f32>,
   output: Vec<Complex<f32>>,
@@ -11,12 +16,11 @@ pub(crate) struct Analyzer {
 }
 
 impl Analyzer {
-  const FFT_SIZE: usize = 2048;
-  const MAX_FREQUENCY: f32 = 16_000.0;
-  const MIN_FREQUENCY: f32 = 20.0;
+  const FFT_SIZE: u16 = 2048;
+  const MAX_FREQUENCY: f64 = 16_000.0;
+  const MIN_FREQUENCY: f64 = 20.0;
 
-  #[allow(clippy::cast_precision_loss)]
-  pub(crate) fn bands(&mut self) -> Result<[f32; BAR_COUNT]> {
+  pub(crate) fn bands(&mut self) -> Result<Vec<f32>> {
     for ((input, sample), window) in
       self.input.iter_mut().zip(&self.samples).zip(&self.window)
     {
@@ -29,51 +33,59 @@ impl Analyzer {
       &mut self.scratch,
     )?;
 
-    Ok(std::array::from_fn(|band| {
-      let magnitudes = &self.output[self.bins(band)];
+    Ok(
+      self
+        .bands
+        .iter()
+        .map(|band| {
+          let (sum, count) = self.output[band.bins.clone()]
+            .iter()
+            .fold((0.0, 0.0), |(sum, count), bin| {
+              (sum + bin.norm(), count + 1.0)
+            });
 
-      let average = magnitudes.iter().map(|bin| bin.norm()).sum::<f32>()
-        / magnitudes.len() as f32;
-
-      let boost = 1.0 + band as f32 / BAR_COUNT as f32 * 4.0;
-
-      (average * boost * 25.0).ln_1p()
-    }))
+          (sum / count * band.gain).ln_1p()
+        })
+        .collect(),
+    )
   }
 
-  #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-  fn bins(&self, band: usize) -> RangeInclusive<usize> {
-    let last = self.output.len() - 1;
+  pub(crate) fn new(sample_rate: u32) -> Self {
+    let fft = RealFftPlanner::<f32>::new()
+      .plan_fft_forward(usize::from(Self::FFT_SIZE));
 
-    let bin = |frequency: f32| {
-      ((frequency / self.bin_width).round() as usize).clamp(1, last)
+    let bin_width = f64::from(sample_rate) / f64::from(Self::FFT_SIZE);
+
+    let bin = |frequency: f64| {
+      usize::from(round(frequency / bin_width, Self::FFT_SIZE / 2).max(1))
     };
 
-    bin(Self::frequency(band))..=bin(Self::frequency(band + 1))
-  }
+    let frequency = |band: u16| {
+      Self::MIN_FREQUENCY
+        * (Self::MAX_FREQUENCY / Self::MIN_FREQUENCY)
+          .powf(f64::from(band) / f64::from(BAR_COUNT))
+    };
 
-  #[allow(clippy::cast_precision_loss)]
-  fn frequency(band: usize) -> f32 {
-    Self::MIN_FREQUENCY
-      * (Self::MAX_FREQUENCY / Self::MIN_FREQUENCY)
-        .powf(band as f32 / BAR_COUNT as f32)
-  }
-
-  #[allow(clippy::cast_precision_loss)]
-  pub(crate) fn new(sample_rate: u32) -> Self {
-    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(Self::FFT_SIZE);
+    let bands = (0..BAR_COUNT)
+      .map(|band| Band {
+        bins: bin(frequency(band))..=bin(frequency(band + 1)),
+        gain: (1.0 + f32::from(band) / f32::from(BAR_COUNT) * 4.0) * 25.0,
+      })
+      .collect();
 
     let window = (0..Self::FFT_SIZE)
       .map(|i| {
-        0.5 * (1.0 - (2.0 * PI * i as f32 / (Self::FFT_SIZE - 1) as f32).cos())
+        0.5
+          * (1.0
+            - (2.0 * PI * f32::from(i) / f32::from(Self::FFT_SIZE - 1)).cos())
       })
       .collect();
 
     Self {
-      bin_width: sample_rate as f32 / Self::FFT_SIZE as f32,
+      bands,
       input: fft.make_input_vec(),
       output: fft.make_output_vec(),
-      samples: VecDeque::from(vec![0.0; Self::FFT_SIZE]),
+      samples: VecDeque::from(vec![0.0; usize::from(Self::FFT_SIZE)]),
       scratch: fft.make_scratch_vec(),
       window,
       fft,
@@ -83,7 +95,10 @@ impl Analyzer {
   pub(crate) fn push(&mut self, samples: impl IntoIterator<Item = f32>) {
     self.samples.extend(samples);
 
-    let excess = self.samples.len().saturating_sub(Self::FFT_SIZE);
+    let excess = self
+      .samples
+      .len()
+      .saturating_sub(usize::from(Self::FFT_SIZE));
 
     self.samples.drain(..excess);
   }
@@ -95,24 +110,29 @@ mod tests {
 
   #[test]
   fn silence() {
-    assert_eq!(Analyzer::new(44_100).bands().unwrap(), [0.0; BAR_COUNT]);
+    assert_eq!(
+      Analyzer::new(44_100).bands().unwrap(),
+      vec![0.0; usize::from(BAR_COUNT)],
+    );
   }
 
   #[test]
-  #[allow(clippy::cast_precision_loss)]
   fn sine() {
     let mut analyzer = Analyzer::new(44_100);
 
     analyzer.push(
       (0..Analyzer::FFT_SIZE)
-        .map(|i| (2.0 * PI * 1000.0 * i as f32 / 44_100.0).sin()),
+        .map(|i| (2.0 * PI * 1000.0 * f32::from(i) / 44_100.0).sin()),
     );
 
-    let bands = analyzer.bands().unwrap();
-
-    let loudest = (0..BAR_COUNT)
-      .max_by(|&a, &b| bands[a].total_cmp(&bands[b]))
-      .unwrap();
+    let loudest = analyzer
+      .bands()
+      .unwrap()
+      .iter()
+      .enumerate()
+      .max_by(|(_, a), (_, b)| a.total_cmp(b))
+      .unwrap()
+      .0;
 
     assert_eq!(loudest, 18);
   }

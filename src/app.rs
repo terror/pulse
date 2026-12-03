@@ -9,11 +9,27 @@ pub(crate) struct App {
 impl App {
   const FRAME_INTERVAL: Duration = Duration::from_millis(10);
 
+  fn is_quit(event: &Event) -> bool {
+    let Event::Key(key) = event else {
+      return false;
+    };
+
+    if key.kind != KeyEventKind::Press {
+      return false;
+    }
+
+    match key.code {
+      KeyCode::Char('q') | KeyCode::Esc => true,
+      KeyCode::Char('c') => key.modifiers.contains(KeyModifiers::CONTROL),
+      _ => false,
+    }
+  }
+
   pub(crate) fn new(capture: Capture) -> Self {
     Self {
       analyzer: Analyzer::new(capture.sample_rate()),
       capture,
-      spectrum: Spectrum::default(),
+      spectrum: Spectrum::new(),
     }
   }
 
@@ -23,14 +39,8 @@ impl App {
         break;
       }
 
-      if let Event::Key(key) = event::read()? {
-        if key.kind == KeyEventKind::Press
-          && (matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
-            || key.code == KeyCode::Char('c')
-              && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
-          return Ok(true);
-        }
+      if Self::is_quit(&event::read()?) {
+        return Ok(true);
       }
     }
 
@@ -56,5 +66,35 @@ impl App {
         return Ok(());
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use {super::*, ratatui::crossterm::event::KeyEvent};
+
+  #[test]
+  fn is_quit() {
+    #[track_caller]
+    fn case(key: KeyEvent, expected: bool) {
+      assert_eq!(App::is_quit(&Event::Key(key)), expected);
+    }
+
+    case(KeyCode::Char('q').into(), true);
+    case(KeyCode::Esc.into(), true);
+    case(
+      KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+      true,
+    );
+    case(KeyCode::Char('c').into(), false);
+
+    case(
+      KeyEvent::new_with_kind(
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+      ),
+      false,
+    );
   }
 }
