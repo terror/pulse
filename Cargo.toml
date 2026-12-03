@@ -5,12 +5,11 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1"
-cpal = "0.16"
-crossbeam-channel = "0.5"
-crossterm = "0.29"
-ratatui = { version = "0.29", features = ["all-widgets", "crossterm"] }
-realfft = "3.5.0"
-num-traits = "0.2"
+colorgrad = { version = "0.9.0", default-features = false }
+cpal = "0.18"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+realfft = "3.5.1"
+ringbuf = "0.6.0"
 
 [lints.rust]
 mismatched_lifetime_syntaxes = "allow"
@@ -18,7 +17,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
-arbitrary-source-item-ordering = "deny"
+arbitrary_source_item_ordering = "deny"
 enum_glob_use = "allow"
 ignore_without_reason = "allow"
 needless_pass_by_value = "allow"
